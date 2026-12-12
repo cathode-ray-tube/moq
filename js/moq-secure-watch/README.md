@@ -4,7 +4,6 @@ A modified fork of [`@moq/watch`](https://www.npmjs.com/package/@moq/watch) for 
 
 This package is designed to work with the companion package [`@cathode-ray-tube/moq-secure-publish`](https://www.npmjs.com/package/@cathode-ray-tube/moq-secure-publish). Use the publisher’s example to publish a broadcast, then use this package’s example to watch it. The relay, broadcast name, key ID, key bytes, and signing configuration must match the publisher’s settings.
 
-
 ## Example
 
 Save this as an HTML file and serve it from a local web server. Enter a relay URL and broadcast name, then select **Watch broadcast**.
@@ -162,7 +161,5 @@ Save this as an HTML file and serve it from a local web server. Enter a relay UR
 
 - **Relay URL:** Enter the relay URL in the page; no relay URL is preconfigured.
 - **Broadcast name:** Use the name of the broadcast you want to watch.
-- **Key:** The key ID and key bytes must match the publisher’s configuration.
-- **Signing:** This example configures an empty broadcaster public key and assumes the publisher sends unsigned media (`nSigned: 0`). For signed broadcasts, configure the appropriate public key and signing settings.
-
-The key shown in the example is a placeholder. Do not use it for real broadcasts or expose production keys in browser code. Use an appropriate key-distribution and key-management approach for your application.
+- **Encryption:** The key ID and key bytes must match the publisher’s configuration.
+- **Signing:** This example verifies `ML-DSA-65` signed frame payloads.
