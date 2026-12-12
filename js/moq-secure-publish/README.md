@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # @cathode-ray-tube/moq-secure-publish
 
 A modified fork of [`@moq/publish`](https://www.npmjs.com/package/@moq/publish) that adds encryption and signing through [`@cathode-ray-tube/moq-secure`](https://www.npmjs.com/package/@cathode-ray-tube/moq-secure).
@@ -11,6 +12,8 @@ This example publishes screen video, encrypts using `ChaCha20-Poly1305` and sign
 Save as `index.html` and serve it from a local web server.
 
 ```html
+=======
+>>>>>>> 8088b3161c611f9567d0594bc843e02911d422aa
 <!doctype html>
 <html lang="en">
   <head>
@@ -201,6 +204,3 @@ Save as `index.html` and serve it from a local web server.
     </script>
   </body>
 </html>
-```
-
-The key shown is a test value only. Use a securely generated key for real broadcasts, and configure the viewer in `@cathode-ray-tube/moq-secure-watch` with the matching key ID and key bytes. This example publishes video; audio publishing is not currently supported.

@@ -1,7 +1,7 @@
 {
   "name": "@cathode-ray-tube/moq-secure-watch",
   "type": "module",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "Watch Media-over-QUIC (MoQ) broadcasts with encryption and signing",
   "license": "(MIT OR Apache-2.0)",
   "repository": {
@@ -19,7 +19,7 @@
     "release": "bun ../common/release.ts"
   },
   "dependencies": {
-    "@cathode-ray-tube/moq-secure": "0.1.10",
+    "@cathode-ray-tube/moq-secure": "0.2.5",
     "@moq/hang": "workspace:^",
     "@moq/json": "workspace:^",
     "@moq/net": "workspace:^",
@@ -28,7 +28,7 @@
     "media-captions": "0.0.18"
   },
   "devDependencies": {
-    "@cathode-ray-tube/moq-secure": "0.1.10",
+    "@cathode-ray-tube/moq-secure": "0.2.5",
     "@types/audioworklet": "^0.0.100",
     "@types/bun": "^1.4.2",
     "@typescript/lib-dom": "npm:@types/web@^0.0.350",
