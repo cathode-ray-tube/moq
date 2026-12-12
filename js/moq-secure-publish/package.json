@@ -19,7 +19,7 @@
     "release": "bun ../common/release.ts"
   },
   "dependencies": {
-    "@cathode-ray-tube/moq-secure": "0.1.10",
+    "@cathode-ray-tube/moq-secure": "0.2.5",
     "@moq/hang": "workspace:^",
     "@moq/json": "workspace:^",
     "@moq/net": "workspace:^",
