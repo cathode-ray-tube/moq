@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # @cathode-ray-tube/moq-secure-publish
 
 A modified fork of [`@moq/publish`](https://www.npmjs.com/package/@moq/publish) that adds encryption and signing through [`@cathode-ray-tube/moq-secure`](https://www.npmjs.com/package/@cathode-ray-tube/moq-secure).
@@ -13,7 +12,6 @@ Save as `index.html` and serve it from a local web server.
 
 ```html
 =======
->>>>>>> 8088b3161c611f9567d0594bc843e02911d422aa
 <!doctype html>
 <html lang="en">
   <head>
