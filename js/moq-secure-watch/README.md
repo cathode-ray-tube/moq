@@ -50,7 +50,12 @@ Save this as an HTML file and serve it from a local web server. Enter a relay UR
 
     <label>
       Relay URL
-      <input id="url" type="url" placeholder="https://relay.example/path" size="45" />
+      <input
+        id="url"
+        type="url"
+        placeholder="https://relay.example/path"
+        size="45"
+      />
     </label>
 
     <label>
@@ -71,12 +76,32 @@ Save this as an HTML file and serve it from a local web server. Enter a relay UR
         MoqSecureDecrypter,
       } from "https://esm.sh/@cathode-ray-tube/moq-secure";
 
+      const ENCRYPTION_KEY_HEX =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+      // Paste the full public-key hex value from your console output here.
+      const BROADCASTER_PUBLIC_KEY_HEX =
+        "PASTE_THE_FULL_PUBLIC_KEY_HEX_VALUE_HERE";
+
+      const KEY_ID = 1;
+
       const status = document.querySelector("#status");
       const subscribeButton = document.querySelector("#subscribe");
       const canvas = document.querySelector("#video");
 
       let connection;
       let player;
+
+      function fromHex(hex, label) {
+        if (!/^(?:[0-9a-fA-F]{2})+$/.test(hex)) {
+          throw new Error(`${label} must be an even-length hexadecimal string.`);
+        }
+
+        return Uint8Array.from(
+          hex.match(/.{2}/g),
+          (byte) => Number.parseInt(byte, 16),
+        );
+      }
 
       function closePlayer() {
         player?.close();
@@ -92,15 +117,25 @@ Save this as an HTML file and serve it from a local web server. Enter a relay UR
 
         try {
           const urlText = document.querySelector("#url").value.trim();
-          if (!urlText) {
-            throw new Error("Enter a relay URL.");
-          }
+          if (!urlText) throw new Error("Enter a relay URL.");
 
           const url = new URL(urlText);
           const name = document.querySelector("#name").value.trim();
+          if (!name) throw new Error("Enter a broadcast name.");
 
-          if (!name) {
-            throw new Error("Enter a broadcast name.");
+          const encryptionKey = fromHex(
+            ENCRYPTION_KEY_HEX,
+            "ENCRYPTION_KEY_HEX",
+          );
+          const broadcasterPublicKey = fromHex(
+            BROADCASTER_PUBLIC_KEY_HEX,
+            "BROADCASTER_PUBLIC_KEY_HEX",
+          );
+
+          if (broadcasterPublicKey.length !== 1952) {
+            throw new Error(
+              `Expected a 1952-byte ML-DSA-65 public key; got ${broadcasterPublicKey.length} bytes.`,
+            );
           }
 
           // Avoid logging the full URL because its query string might contain credentials.
@@ -110,17 +145,12 @@ Save this as an HTML file and serve it from a local web server. Enter a relay UR
             at: new Date().toISOString(),
           });
 
-          // This must match the publisher's key ID and key bytes.
           const keyStore = new InMemoryKeyStore();
-          keyStore.setKeyEncoded(
-            1,
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-          );
+          keyStore.setKey(KEY_ID, encryptionKey);
 
-          // The publisher uses nSigned: 0, so this stream is unsigned.
           const decrypter = new MoqSecureDecrypter({
             keyStore,
-            broadcasterPublicKey: new Uint8Array(),
+            broadcasterPublicKey,
           });
 
           connection = new Watch.Net.Connection({
@@ -144,7 +174,6 @@ Save this as an HTML file and serve it from a local web server. Enter a relay UR
           });
         } catch (error) {
           console.error("[moq:watch] setup failed", error);
-
           status.textContent =
             `${error?.name ?? "Error"}: ${error?.message ?? error}`;
 
