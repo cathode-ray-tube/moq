@@ -28,6 +28,50 @@ import type { Source } from "./source";
 import { type DecodedSpan, Terminal } from "./terminal";
 import { Warmup } from "./warmup";
 
+let statsStart = performance.now();
+let chunkCount = 0;
+let byteCount = 0;
+let durationUs = 0;
+let previousTimestamp: number | undefined;
+let timestampDeltaSum = 0;
+let timestampDeltaCount = 0;
+
+function logAudioChunk(chunk: EncodedAudioChunk) {
+  chunkCount++;
+  byteCount += chunk.byteLength;
+
+  if (chunk.duration != null) {
+    durationUs += chunk.duration;
+  }
+
+  if (previousTimestamp !== undefined) {
+    timestampDeltaSum += chunk.timestamp - previousTimestamp;
+    timestampDeltaCount++;
+  }
+  previousTimestamp = chunk.timestamp;
+
+  const elapsedMs = performance.now() - statsStart;
+  if (elapsedMs >= 1000) {
+    console.info("[moq-watch audio input]", {
+      chunksPerSecond: Math.round(chunkCount * 1000 / elapsedMs),
+      bytesPerSecond: Math.round(byteCount * 1000 / elapsedMs),
+      avgChunkDurationMs: chunkCount
+        ? durationUs / chunkCount / 1000
+        : null,
+      avgTimestampDeltaMs: timestampDeltaCount
+        ? timestampDeltaSum / timestampDeltaCount / 1000
+        : null,
+    });
+
+    statsStart = performance.now();
+    chunkCount = 0;
+    byteCount = 0;
+    durationUs = 0;
+    timestampDeltaSum = 0;
+    timestampDeltaCount = 0;
+  }
+}
+
 const LEGACY_WARMUP_CALLBACKS = 3;
 
 export type DecoderInput = {
@@ -470,6 +514,7 @@ export class Decoder {
 				// A fatal decode error closes the decoder, so decoding again throws InvalidStateError out
 				// of this loop. Stop instead: the error callback already reported the real failure.
 				if (decoder.state === "closed") break;
+				logAudioChunk(chunk);
 				decoder.decode(chunk);
 			}
 		});
@@ -562,6 +607,7 @@ export class Decoder {
 				await ring.wait(frame.timestamp);
 
 				if (decoder.state === "closed") break;
+				logAudioChunk(chunk);
 				decoder.decode(
 					new EncodedAudioChunk({
 						type: frame.keyframe ? "key" : "delta",
