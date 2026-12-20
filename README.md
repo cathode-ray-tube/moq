@@ -9,6 +9,8 @@
 
 # Media over QUIC
 
+**A modified fork implementing changes to add moq-secure support**
+
 [Media over QUIC](https://moq.dev) (MoQ) is a next-generation live media protocol that provides **real-time latency** at **massive scale**.
 Built using modern web technologies, MoQ delivers WebRTC-like latency without the constraints of WebRTC.
 The core networking is delegated to a QUIC library but the rest is in application-space, giving you full control over your media pipeline.
