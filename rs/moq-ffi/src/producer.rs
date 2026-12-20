@@ -27,8 +27,10 @@ pub struct FfiEncryptionKey {
 pub struct FfiEncryptionConfig {
     /// Keys supplied by the caller.
     pub keys: Vec<FfiEncryptionKey>,
-    /// Raw signing-key bytes; validated as 32 bytes during conversion.
+    /// 32-byte signing seed; imported according to `signature_type`.
     pub signing_key: Vec<u8>,
+    /// One of SIG_ED25519, SIG_ML_DSA_44, SIG_ML_DSA_65, SIG_ML_DSA_87.
+    pub signature_type: u8,
     pub initial_counter: u64,
     pub n_signed: u8,
     pub maybe_sign: bool,
@@ -36,9 +38,6 @@ pub struct FfiEncryptionConfig {
     pub pad_len: u32,
 }
 
-// Convert the FFI representation into the existing internal type.
-// Keeping validation here ensures malformed key lengths become a MoqError
-// at the API boundary, while EncryptionConfig itself stays unchanged.
 impl TryFrom<FfiEncryptionConfig> for EncryptionConfig {
     type Error = MoqError;
 
@@ -68,6 +67,7 @@ impl TryFrom<FfiEncryptionConfig> for EncryptionConfig {
         Ok(Self {
             keys,
             signing_key,
+            signature_type: value.signature_type,
             initial_counter: value.initial_counter,
             n_signed: value.n_signed,
             maybe_sign: value.maybe_sign,
@@ -76,6 +76,7 @@ impl TryFrom<FfiEncryptionConfig> for EncryptionConfig {
         })
     }
 }
+
 
 
 /// Publisher-side track properties, mirroring [`moq_net::track::Info`].
