@@ -31,7 +31,7 @@ moq-json = { workspace = true }
 moq-mux = { workspace = true }
 moq-native = { workspace = true, default-features = true }
 moq-net = { workspace = true }
-moq-secure = "0.1.9"
+moq-secure = "0.2.0"
 # Default features only: the Linux hardware codecs stay off so the wrappers'
 # cross-compiled targets (Android, iOS) don't pull a CUDA graph.
 moq-video = { workspace = true }
