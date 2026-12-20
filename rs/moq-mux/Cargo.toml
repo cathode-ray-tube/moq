@@ -25,7 +25,7 @@ moq-json = { workspace = true }
 moq-loc = { workspace = true }
 moq-msf = { workspace = true }
 moq-net = { workspace = true }
-moq-secure = "0.1.8"
+moq-secure = "0.2.0"
 mp4-atom = { version = "0.15", features = ["tokio", "bytes", "serde"] }
 mpeg2ts = "0.6.0"
 num_enum = "0.7"
