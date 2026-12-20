@@ -10,8 +10,7 @@ use std::{
 };
 
 use bytes::Buf;
-use ed25519_dalek::SigningKey;
-use moq_secure::{encrypt_frame, InMemoryKeyStore};
+use moq_secure::{encrypt_frame, InMemoryKeyStore, SigningKey};
 
 use crate::container::{Container, Frame};
 
@@ -22,14 +21,17 @@ pub struct EncryptionKey {
     pub key: [u8; 32],
 }
 
-/// Encryption settings shared by the per-track Wire instances.
+/// Encryption and signing settings shared by the per-track Wire instances.
 ///
 /// `key_id` is deliberately not here: each Wire is constructed for a
 /// specific track and receives that track's selected key ID separately.
 #[derive(Clone)]
 pub struct EncryptionConfig {
     pub keys: Vec<EncryptionKey>,
+    /// A 32-byte seed imported according to `signature_type`.
     pub signing_key: [u8; 32],
+    /// One of moq-secure's `SIG_*` constants.
+    pub signature_type: u8,
     pub initial_counter: u64,
     pub n_signed: u8,
     pub maybe_sign: bool,
@@ -71,20 +73,44 @@ impl Wire {
     ///
     /// `key_id` selects that track's encryption key from `config.keys`.
     /// Pass `None` for `config` to leave this Wire unencrypted.
-    pub fn new(config: Option<EncryptionConfig>, key_id: u8) -> Self {
+    pub fn new(
+        config: Option<EncryptionConfig>,
+        key_id: u8,
+    ) -> Result<Self, crate::Error> {
         let Some(config) = config else {
-            return Self::default();
+            return Ok(Self::default());
         };
+
+        let signing_key = match config.signature_type {
+            moq_secure::SIG_ED25519 => {
+                SigningKey::import_ed25519_private_key(&config.signing_key)
+            }
+            moq_secure::SIG_ML_DSA_44 => {
+                SigningKey::import_ml_dsa_44_private_key(&config.signing_key)
+            }
+            moq_secure::SIG_ML_DSA_65 => {
+                SigningKey::import_ml_dsa_65_private_key(&config.signing_key)
+            }
+            moq_secure::SIG_ML_DSA_87 => {
+                SigningKey::import_ml_dsa_87_private_key(&config.signing_key)
+            }
+            other => {
+                return Err(crate::Error::Secure(format!(
+                    "unsupported signature type: {other}"
+                )));
+            }
+        }
+        .map_err(|err| crate::Error::Secure(err.to_string()))?;
 
         let mut key_store = InMemoryKeyStore::empty();
         for key in config.keys {
             key_store.set_key(key.id, key.key);
         }
 
-        Self {
+        Ok(Self {
             secure: Some(SecureConfig {
                 key_store,
-                signing_key: SigningKey::from_bytes(&config.signing_key),
+                signing_key,
                 key_id,
                 counter: AtomicU64::new(config.initial_counter),
                 n_signed: config.n_signed,
@@ -92,7 +118,7 @@ impl Wire {
                 encryption_type: config.encryption_type,
                 pad_len: config.pad_len,
             }),
-        }
+        })
     }
 }
 
@@ -114,25 +140,26 @@ impl Container for Wire {
                     })
                     .map_err(|_| crate::Error::EncryptionCounterExhausted)?;
 
-                    // Encrypt/sign only the media payload. The timestamp remains
-                    // in the outer Hang frame.
-                    encrypt_frame(
-                        &secure.key_store,
-                        &secure.signing_key,
-                        secure.key_id,
-                        ctr,
-                        secure.n_signed,
-                        secure.maybe_sign,
-                        secure.encryption_type,
-                        secure.pad_len,
-                        &frame.payload,
-                    )
-                    .map_err(|err| crate::Error::Secure(err.to_string()))?
-                    .serialize()
-                    .into()
-                } else {
-                    frame.payload.clone()
-                };
+                // Encrypt/sign only the media payload. The timestamp remains
+                // in the outer Hang frame.
+                encrypt_frame(
+                    &secure.key_store,
+                    &secure.signing_key,
+                    secure.key_id,
+                    ctr,
+                    secure.n_signed,
+                    secure.maybe_sign,
+                    secure.encryption_type,
+                    secure.pad_len,
+                    &frame.payload,
+                )
+                .map_err(|err| crate::Error::Secure(err.to_string()))?
+                .serialize()
+                .map_err(|err| crate::Error::Secure(err.to_string()))?
+                .into()
+            } else {
+                frame.payload.clone()
+            };
 
             let hang_frame = hang::container::Frame {
                 timestamp: frame.timestamp,
@@ -152,7 +179,9 @@ impl Container for Wire {
         use std::task::ready;
 
         loop {
-            let Some(data) = ready!(group.poll_read_frame(waiter).map_err(hang::Error::from)?) else {
+            let Some(data) =
+                ready!(group.poll_read_frame(waiter).map_err(hang::Error::from)?)
+            else {
                 return Poll::Ready(Ok(None));
             };
 
@@ -161,7 +190,10 @@ impl Container for Wire {
                 continue;
             }
 
-            let payload = hang_frame.payload.copy_to_bytes(hang_frame.payload.remaining());
+            let payload = hang_frame
+                .payload
+                .copy_to_bytes(hang_frame.payload.remaining());
+
             return Poll::Ready(Ok(Some(vec![Frame {
                 timestamp: hang_frame.timestamp,
                 payload,
