@@ -9,7 +9,7 @@
 
 # Media over QUIC
 
-**A modified fork implementing changes to add moq-secure support**
+**A modified fork implementing changes to add [moq-secure](https://github.com/cathode-ray-tube/moq-secure) support**
 
 [Media over QUIC](https://moq.dev) (MoQ) is a next-generation live media protocol that provides **real-time latency** at **massive scale**.
 Built using modern web technologies, MoQ delivers WebRTC-like latency without the constraints of WebRTC.
