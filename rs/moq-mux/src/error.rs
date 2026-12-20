@@ -136,6 +136,12 @@ pub enum Error {
 	/// A rendition's relative broadcast reference escaped above the origin root.
 	#[error("broadcast reference escapes above the root: {0}")]
 	InvalidBroadcastReference(String),
+
+	#[error("encryption counter exhausted")]
+	EncryptionCounterExhausted,
+
+	#[error("secure encryption error: {0}")]
+	Secure(String),
 }
 
 impl Error {

@@ -24,18 +24,21 @@ android-logcat = ["moq-native/android-logcat"]
 
 [dependencies]
 bytes = "1"
+ed25519-dalek = "2"
 hang = { workspace = true }
 moq-audio = { workspace = true }
 moq-json = { workspace = true }
 moq-mux = { workspace = true }
 moq-native = { workspace = true, default-features = true }
 moq-net = { workspace = true }
+moq-secure = "0.1.9"
 # Default features only: the Linux hardware codecs stay off so the wrappers'
 # cross-compiled targets (Android, iOS) don't pull a CUDA graph.
 moq-video = { workspace = true }
 # Blocking on `encode::Sink` from the synchronous producer exports; see
 # `video::block_on` for why not a tokio helper.
 pollster = "1.0"
+rand = "0.8"
 serde_json = "1"
 thiserror = "2"
 tokio = { workspace = true, features = ["macros"] }

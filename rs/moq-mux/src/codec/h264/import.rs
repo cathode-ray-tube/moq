@@ -18,6 +18,7 @@ use crate::Result;
 use crate::catalog::hang::CatalogExt;
 use crate::codec::annexb::NalIterator;
 use crate::container::Frame;
+use crate::container::EncryptionConfig;
 
 /// H.264 importer: a pure frame publisher that resolves the catalog rendition.
 ///
@@ -37,32 +38,64 @@ pub struct Import<E: CatalogExt = ()> {
 }
 
 impl<E: CatalogExt> Import<E> {
-	/// Publish on an existing track producer, seeding the rendition from `hint` (pass
-	/// [`VideoHint::default`](crate::catalog::VideoHint) for none).
-	///
-	/// A hint carrying a codec publishes the catalog rendition up front (the SPS/PPS still refine it
-	/// in band on the first keyframe), so subscribers see the track without waiting for that frame.
-	pub fn new(
-		track: moq_net::track::Producer,
-		reserved: crate::catalog::Reserved<E>,
-		hint: crate::catalog::VideoHint,
-	) -> crate::Result<Self> {
-		let rendition = reserved.video(track.name());
-		let catalog = crate::codec::video::Catalog::new(&reserved, track.name(), hint)?;
-		let mut import = Self {
-			avc1: false,
-			track: reserved
-				.producer()
-				.media_producer(track, crate::catalog::hang::Container::Legacy)?,
-			rendition,
-			catalog,
-			last_sps: None,
-		};
-		if let Some(config) = import.catalog.initial_config() {
-			import.apply_config(config);
-		}
-		Ok(import)
-	}
+    /// Publish on an existing track producer, seeding the rendition from `hint`
+    /// (pass [`VideoHint::default`](crate::catalog::VideoHint) for none).
+    ///
+    /// A hint carrying a codec publishes the catalog rendition up front (the
+    /// SPS/PPS still refine it in band on the first keyframe), so subscribers
+    /// see the track without waiting for that frame.
+    pub fn new(
+        track: moq_net::track::Producer,
+        reserved: crate::catalog::Reserved<E>,
+        hint: crate::catalog::VideoHint,
+    ) -> crate::Result<Self> {
+        Self::new_inner(track, reserved, hint, None)
+    }
+
+    /// Publish on an existing track producer, encrypting Legacy wire payloads
+    /// with the supplied config. Key ID `0` is selected for this track.
+    pub fn new_with_encryption(
+        track: moq_net::track::Producer,
+        reserved: crate::catalog::Reserved<E>,
+        hint: crate::catalog::VideoHint,
+        config: EncryptionConfig,
+    ) -> crate::Result<Self> {
+        Self::new_inner(track, reserved, hint, Some(config))
+    }
+
+    fn new_inner(
+        track: moq_net::track::Producer,
+        reserved: crate::catalog::Reserved<E>,
+        hint: crate::catalog::VideoHint,
+        encryption: Option<EncryptionConfig>,
+    ) -> crate::Result<Self> {
+        let rendition = reserved.video(track.name());
+        let catalog = crate::codec::video::Catalog::new(&reserved, track.name(), hint)?;
+
+        let container = match encryption {
+            Some(config) => crate::catalog::hang::Container::LegacySecure(
+                crate::container::legacy::Wire::new(Some(config), 0),
+            ),
+            None => crate::catalog::hang::Container::Legacy,
+        };
+
+        let mut import = Self {
+            avc1: false,
+            track: reserved
+                .producer()
+                .media_producer(track, container)?,
+            rendition,
+            catalog,
+            last_sps: None,
+        };
+
+        if let Some(config) = import.catalog.initial_config() {
+            import.apply_config(config);
+        }
+
+        Ok(import)
+    }
+
 
 	/// Resolve the codec config from the codec's leading bytes.
 	///

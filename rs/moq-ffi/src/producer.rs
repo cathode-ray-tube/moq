@@ -7,6 +7,76 @@ use crate::error::MoqError;
 use crate::ffi::Task;
 use crate::media::{MoqFrame, MoqInit, MoqVideoProperties};
 use crate::origin::MoqRoute;
+use moq_mux::container::EncryptionConfig;
+
+
+// UniFFI does not export arbitrary Rust types such as EncryptionConfig or
+// Option<Arc<EncryptionConfig>> directly. These records define the
+// FFI-friendly representation of the encryption settings.
+#[derive(uniffi::Record)]
+#[uniffi(name = "EncryptionKey")]
+pub struct FfiEncryptionKey {
+    /// Identifier for this encryption key.
+    pub id: u8,
+    /// Raw key bytes; validated as 32 bytes when converting to EncryptionConfig.
+    pub key: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
+#[uniffi(name = "EncryptionConfig")]
+pub struct FfiEncryptionConfig {
+    /// Keys supplied by the caller.
+    pub keys: Vec<FfiEncryptionKey>,
+    /// Raw signing-key bytes; validated as 32 bytes during conversion.
+    pub signing_key: Vec<u8>,
+    pub initial_counter: u64,
+    pub n_signed: u8,
+    pub maybe_sign: bool,
+    pub encryption_type: u8,
+    pub pad_len: u32,
+}
+
+// Convert the FFI representation into the existing internal type.
+// Keeping validation here ensures malformed key lengths become a MoqError
+// at the API boundary, while EncryptionConfig itself stays unchanged.
+impl TryFrom<FfiEncryptionConfig> for EncryptionConfig {
+    type Error = MoqError;
+
+    fn try_from(value: FfiEncryptionConfig) -> Result<Self, Self::Error> {
+        let keys = value
+            .keys
+            .into_iter()
+            .map(|key| {
+                let key_bytes = key.key.try_into().map_err(|_| {
+                    MoqError::Codec(format!(
+                        "encryption key {} must be exactly 32 bytes",
+                        key.id
+                    ))
+                })?;
+
+                Ok(moq_mux::container::legacy::EncryptionKey {
+                    id: key.id,
+                    key: key_bytes,
+                })
+            })
+            .collect::<Result<Vec<_>, MoqError>>()?;
+
+        let signing_key = value.signing_key.try_into().map_err(|_| {
+            MoqError::Codec("signing_key must be exactly 32 bytes".to_owned())
+        })?;
+
+        Ok(Self {
+            keys,
+            signing_key,
+            initial_counter: value.initial_counter,
+            n_signed: value.n_signed,
+            maybe_sign: value.maybe_sign,
+            encryption_type: value.encryption_type,
+            pad_len: value.pad_len,
+        })
+    }
+}
+
 
 /// Publisher-side track properties, mirroring [`moq_net::track::Info`].
 ///
@@ -233,6 +303,91 @@ pub struct MoqMediaStreamProducer {
 	inner: std::sync::Mutex<Option<MediaStreamProducer>>,
 }
 
+impl MoqBroadcastProducer {
+fn publish_media_inner(
+    &self,
+    init: MoqInit,
+    encryption: Option<Arc<EncryptionConfig>>,
+) -> Result<Arc<MoqMediaProducer>, MoqError> {
+    let _guard = crate::ffi::RUNTIME.enter();
+    let guard = self.state.lock().unwrap();
+    let state = guard.as_ref().ok_or(MoqError::Closed)?;
+
+    // Encryption applies only to avc1. Other formats remain plaintext.
+    let encryption = if init.format == "avc1" {
+        encryption
+    } else {
+        None
+    };
+
+    let (decoder, demand) = if let Some(config) = encryption {
+        // Don't let the container importer accept avc1 without seeing the
+        // encryption config.
+        let mut broadcast = state.broadcast.clone();
+        let name = broadcast.unique_name(&format!(".{}", init.format));
+        let request = broadcast
+            .reserve_track(name)
+            .map_err(|err| MoqError::Codec(format!("init failed: {err}")))?;
+
+        let import = moq_mux::import::Track::new_with_encryption(
+            request,
+            state.catalog.reserve(),
+            init.into(),
+            config,
+        )
+        .map_err(|err| match err {
+            moq_mux::Error::UnknownFormat(format) => {
+                MoqError::Codec(format!("unknown format: {format}"))
+            }
+            err => MoqError::Codec(format!("init failed: {err}")),
+        })?;
+
+        let demand = import.demand();
+        (MediaDecoder::Track(Box::new(import)), Some(demand))
+    } else {
+        // Try the container first so a codec format doesn't reserve a stray
+        // track on the way to being recognized.
+        match moq_mux::import::Container::new(
+            state.broadcast.clone(),
+            state.catalog.reserve(),
+            &init.format,
+            &init.data,
+        ) {
+            Ok(container) => (MediaDecoder::Container(container), None),
+            Err(moq_mux::Error::UnknownFormat(_)) => {
+                let mut broadcast = state.broadcast.clone();
+                let name = broadcast.unique_name(&format!(".{}", init.format));
+                let request = broadcast
+                    .reserve_track(name)
+                    .map_err(|err| MoqError::Codec(format!("init failed: {err}")))?;
+
+                let import = moq_mux::import::Track::new(
+                    request,
+                    state.catalog.reserve(),
+                    init.into(),
+                )
+                .map_err(|err| match err {
+                    moq_mux::Error::UnknownFormat(format) => {
+                        MoqError::Codec(format!("unknown format: {format}"))
+                    }
+                    err => MoqError::Codec(format!("init failed: {err}")),
+                })?;
+
+                let demand = import.demand();
+                (MediaDecoder::Track(Box::new(import)), Some(demand))
+            }
+            Err(err) => {
+                return Err(MoqError::Codec(format!("init failed: {err}")));
+            }
+        }
+    };
+
+    Ok(Arc::new(MoqMediaProducer {
+        inner: std::sync::Mutex::new(Some(MediaProducer { decoder, demand })),
+    }))
+}
+}
+
 #[uniffi::export]
 impl MoqBroadcastProducer {
 	/// Create a consumer that reads from this broadcast's tracks.
@@ -335,50 +490,21 @@ impl MoqBroadcastProducer {
 		})
 	}
 
-	/// Create a new media track for this broadcast.
-	///
-	/// The [`MoqInit`] format selects the codec (or container) for the init bytes and frame payloads;
-	/// its hints seed the catalog. Hints apply to single-codec formats; container formats auto-detect
-	/// every track.
-	pub fn publish_media(&self, init: MoqInit) -> Result<Arc<MoqMediaProducer>, MoqError> {
-		let _guard = crate::ffi::RUNTIME.enter();
-		let guard = self.state.lock().unwrap();
-		let state = guard.as_ref().ok_or_else(|| MoqError::Closed)?;
+	/// Create a new media track for this broadcast without encryption.
+pub fn publish_media(&self, init: MoqInit) -> Result<Arc<MoqMediaProducer>, MoqError> {
+    self.publish_media_inner(init, None)
+}
 
-		// A container may publish several tracks; a single codec fills one reserved
-		// track. Try the container first so a codec format doesn't reserve a stray
-		// track on the way to being recognized.
-		let (decoder, demand) = match moq_mux::import::Container::new(
-			state.broadcast.clone(),
-			state.catalog.reserve(),
-			&init.format,
-			&init.data,
-		) {
-			Ok(container) => (MediaDecoder::Container(container), None),
-			Err(moq_mux::Error::UnknownFormat(_)) => {
-				let mut broadcast = state.broadcast.clone();
-				let name = broadcast.unique_name(&format!(".{}", init.format));
-				let request = broadcast
-					.reserve_track(name)
-					.map_err(|err| MoqError::Codec(format!("init failed: {err}")))?;
-				match moq_mux::import::Track::new(request, state.catalog.reserve(), init.into()) {
-					Ok(import) => {
-						let demand = import.demand();
-						(MediaDecoder::Track(Box::new(import)), Some(demand))
-					}
-					Err(moq_mux::Error::UnknownFormat(format)) => {
-						return Err(MoqError::Codec(format!("unknown format: {format}")));
-					}
-					Err(err) => return Err(MoqError::Codec(format!("init failed: {err}"))),
-				}
-			}
-			Err(err) => return Err(MoqError::Codec(format!("init failed: {err}"))),
-		};
-
-		Ok(Arc::new(MoqMediaProducer {
-			inner: std::sync::Mutex::new(Some(MediaProducer { decoder, demand })),
-		}))
-	}
+/// Create a new media track for this broadcast with shared encryption settings.
+pub fn publish_media_with_encryption(
+        &self,
+        init: MoqInit,
+        encryption: FfiEncryptionConfig,
+    ) -> Result<Arc<MoqMediaProducer>, MoqError> {
+        // Convert the FFI record before entering the private Rust-only path.
+        let encryption: EncryptionConfig = encryption.try_into()?;
+        self.publish_media_inner(init, Some(Arc::new(encryption)))
+    }
 
 	/// Publish media on a requested track from
 	/// [`MoqBroadcastDynamic::requested_track`].

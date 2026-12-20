@@ -7,6 +7,8 @@ package dev.moq
 // are the exact same objects, so every FFI method and the extensions in
 // Flows.kt / Errors.kt apply unchanged.
 
+
+
 // Session + connection handles. `Server` is not aliased: `dev.moq.Server` is the
 // listen facade (see Server.kt), which exposes the raw handle as `server`.
 /** A MoQ client: configure the TLS/bind knobs, then connect to a relay. */
@@ -143,6 +145,19 @@ typealias ConnectionStats = uniffi.moq.MoqConnectionStats
 typealias JsonSnapshotConfig = uniffi.moq.MoqJsonSnapshotConfig
 /** Configures a lossless JSON stream track. */
 typealias JsonStreamConfig = uniffi.moq.MoqJsonStreamConfig
+
+/** Configures optional encryption. */
+typealias EncryptionConfig = uniffi.moq.EncryptionConfig
+/** Part of EncryptionConfig */
+typealias EncryptionKey = uniffi.moq.EncryptionKey
+/** One payload-size benchmark result, with total encrypt/decrypt time in nanoseconds. */
+typealias CryptoBenchSample = uniffi.moq.CryptoBenchSample
+/** Results from the secure encryption/decryption round-trip benchmark. */
+typealias CryptoBenchResult = uniffi.moq.CryptoBenchResult
+/** Run the native secure encryption/decryption benchmark. */
+fun benchmarkSecureRoundTrip(): CryptoBenchResult =
+    uniffi.moq.benchmarkSecureRoundTrip()
+
 
 // NOTE: a few types are intentionally NOT aliased. `MoqContainer` (sealed) and
 // `MoqException` (sealed) need subtype access (`MoqContainer.Loc`,

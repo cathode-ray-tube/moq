@@ -17,6 +17,7 @@ pub mod producer;
 pub mod server;
 pub mod session;
 pub mod video;
+pub mod encryptionbench;
 
 uniffi::setup_scaffolding!("moq");
 

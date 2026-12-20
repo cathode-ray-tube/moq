@@ -136,7 +136,9 @@ if (androidEnabled) {
 
 mavenPublishing {
     publishToMavenCentral(SonatypeHost.CENTRAL_PORTAL, automaticRelease = true)
+    if (providers.gradleProperty("signingInMemoryKey").orNull != null) {
     signAllPublications()
+}
     coordinates("dev.moq", "moq-ffi", version.toString())
 
     pom {

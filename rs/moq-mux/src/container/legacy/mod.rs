@@ -4,57 +4,173 @@
 //! followed by the raw codec bitstream. Simple but ad-hoc; new
 //! broadcasts should use [`crate::container::loc`] instead.
 
-use std::task::Poll;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
+};
 
 use bytes::Buf;
+use ed25519_dalek::SigningKey;
+use moq_secure::{encrypt_frame, InMemoryKeyStore};
 
 use crate::container::{Container, Frame};
 
-/// Hang Legacy wire format. Stateless; one instance serves every track.
-#[derive(Default)]
-pub struct Wire;
+/// One encryption key supplied through the Kotlin/native boundary.
+#[derive(Clone)]
+pub struct EncryptionKey {
+    pub id: u8,
+    pub key: [u8; 32],
+}
+
+/// Encryption settings shared by the per-track Wire instances.
+///
+/// `key_id` is deliberately not here: each Wire is constructed for a
+/// specific track and receives that track's selected key ID separately.
+#[derive(Clone)]
+pub struct EncryptionConfig {
+    pub keys: Vec<EncryptionKey>,
+    pub signing_key: [u8; 32],
+    pub initial_counter: u64,
+    pub n_signed: u8,
+    pub maybe_sign: bool,
+    pub encryption_type: u8,
+    pub pad_len: u32,
+}
+
+/// Plaintext legacy wire format.
+///
+/// Kept as a value named `Wire` for compatibility with callers that passed
+/// `Wire` directly as a value before it became a stateful struct.
+#[allow(non_upper_case_globals)]
+pub const Wire: Wire = Wire { secure: None };
+
+/// Hang Legacy wire format. One instance serves one track.
+pub struct Wire {
+    secure: Option<SecureConfig>,
+}
+
+struct SecureConfig {
+    key_store: InMemoryKeyStore,
+    signing_key: SigningKey,
+    key_id: u8,
+    counter: AtomicU64,
+    n_signed: u8,
+    maybe_sign: bool,
+    encryption_type: u8,
+    pad_len: u32,
+}
+
+impl Default for Wire {
+    fn default() -> Self {
+        Self { secure: None }
+    }
+}
+
+impl Wire {
+    /// Construct a Wire for one track.
+    ///
+    /// `key_id` selects that track's encryption key from `config.keys`.
+    /// Pass `None` for `config` to leave this Wire unencrypted.
+    pub fn new(config: Option<EncryptionConfig>, key_id: u8) -> Self {
+        let Some(config) = config else {
+            return Self::default();
+        };
+
+        let mut key_store = InMemoryKeyStore::empty();
+        for key in config.keys {
+            key_store.set_key(key.id, key.key);
+        }
+
+        Self {
+            secure: Some(SecureConfig {
+                key_store,
+                signing_key: SigningKey::from_bytes(&config.signing_key),
+                key_id,
+                counter: AtomicU64::new(config.initial_counter),
+                n_signed: config.n_signed,
+                maybe_sign: config.maybe_sign,
+                encryption_type: config.encryption_type,
+                pad_len: config.pad_len,
+            }),
+        }
+    }
+}
 
 impl Container for Wire {
-	type Error = crate::Error;
+    type Error = crate::Error;
 
-	fn write(&self, group: &mut moq_net::group::Producer, frames: &[Frame]) -> Result<(), Self::Error> {
-		for frame in frames {
-			let hang_frame = hang::container::Frame {
-				timestamp: frame.timestamp,
-				payload: frame.payload.clone(),
-			};
-			hang_frame.write_to(group)?;
-		}
-		Ok(())
-	}
+    fn write(
+        &self,
+        group: &mut moq_net::group::Producer,
+        frames: &[Frame],
+    ) -> Result<(), Self::Error> {
+        for frame in frames {
+            let payload = if let Some(secure) = &self.secure {
+                // Reserve a unique counter value; never wrap and reuse it.
+                let ctr = secure
+                    .counter
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |ctr| {
+                        ctr.checked_add(1)
+                    })
+                    .map_err(|_| crate::Error::EncryptionCounterExhausted)?;
 
-	fn poll_read(
-		&self,
-		group: &mut moq_net::group::Consumer,
-		waiter: &kio::Waiter,
-	) -> Poll<Result<Option<Vec<Frame>>, Self::Error>> {
-		use std::task::ready;
+                    // Encrypt/sign only the media payload. The timestamp remains
+                    // in the outer Hang frame.
+                    encrypt_frame(
+                        &secure.key_store,
+                        &secure.signing_key,
+                        secure.key_id,
+                        ctr,
+                        secure.n_signed,
+                        secure.maybe_sign,
+                        secure.encryption_type,
+                        secure.pad_len,
+                        &frame.payload,
+                    )
+                    .map_err(|err| crate::Error::Secure(err.to_string()))?
+                    .serialize()
+                    .into()
+                } else {
+                    frame.payload.clone()
+                };
 
-		loop {
-			let Some(data) = ready!(group.poll_read_frame(waiter).map_err(hang::Error::from)?) else {
-				return Poll::Ready(Ok(None));
-			};
+            let hang_frame = hang::container::Frame {
+                timestamp: frame.timestamp,
+                payload,
+            };
+            hang_frame.write_to(group)?;
+        }
 
-			let mut hang_frame = hang::container::Frame::decode(data.payload)?;
-			if !hang_frame.payload.has_remaining() {
-				continue;
-			}
+        Ok(())
+    }
 
-			let payload = hang_frame.payload.copy_to_bytes(hang_frame.payload.remaining());
-			return Poll::Ready(Ok(Some(vec![Frame {
-				timestamp: hang_frame.timestamp,
-				payload,
-				// Legacy doesn't carry the keyframe bit on the wire; the
-				// wrapping Consumer fills it in from group position.
-				keyframe: false,
-				// Legacy carries no per-frame duration.
-				duration: None,
-			}])));
-		}
-	}
+    fn poll_read(
+        &self,
+        group: &mut moq_net::group::Consumer,
+        waiter: &kio::Waiter,
+    ) -> Poll<Result<Option<Vec<Frame>>, Self::Error>> {
+        use std::task::ready;
+
+        loop {
+            let Some(data) = ready!(group.poll_read_frame(waiter).map_err(hang::Error::from)?) else {
+                return Poll::Ready(Ok(None));
+            };
+
+            let mut hang_frame = hang::container::Frame::decode(data.payload)?;
+            if !hang_frame.payload.has_remaining() {
+                continue;
+            }
+
+            let payload = hang_frame.payload.copy_to_bytes(hang_frame.payload.remaining());
+            return Poll::Ready(Ok(Some(vec![Frame {
+                timestamp: hang_frame.timestamp,
+                payload,
+                // Legacy doesn't carry the keyframe bit on the wire; the
+                // wrapping Consumer fills it in from group position.
+                keyframe: false,
+                // Legacy carries no per-frame duration.
+                duration: None,
+            }])));
+        }
+    }
 }

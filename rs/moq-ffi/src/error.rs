@@ -77,4 +77,19 @@ pub enum MoqError {
 
 	#[error("log: {0}")]
 	Log(String),
+
+	#[error("secure frame: {0}")]
+Secure(String),
+
+#[error("encryption counter exhausted")]
+EncryptionCounterExhausted,
+
+#[error("benchmark random-data generation failed: {0}")]
+BenchmarkRandom(String),
+
+#[error("benchmark round-trip plaintext mismatch")]
+BenchmarkMismatch,
+
+#[error("benchmark timing or payload-size value overflowed")]
+BenchmarkTimingOverflow,
 }

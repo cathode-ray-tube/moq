@@ -8,6 +8,8 @@
 use crate::Result;
 use crate::catalog::VideoHint;
 use crate::catalog::hang::CatalogExt;
+use std::sync::Arc;
+use crate::container::EncryptionConfig;
 
 pub use super::Init;
 
@@ -44,15 +46,25 @@ fn build_h264_avc3<E: CatalogExt>(
 /// the avcC. avc1 has no splitter: each access unit is wrapped directly via
 /// [`crate::codec::h264::avc1_frame`].
 fn build_h264_avc1<E: CatalogExt>(
-	track: moq_net::track::Producer,
-	reserved: crate::catalog::Reserved<E>,
-	init: &[u8],
-	hint: VideoHint,
+    track: moq_net::track::Producer,
+    reserved: crate::catalog::Reserved<E>,
+    init: &[u8],
+    hint: VideoHint,
+    encryption: Option<Arc<EncryptionConfig>>,
 ) -> Result<(usize, crate::codec::h264::Import<E>)> {
-	let mut import = crate::codec::h264::Import::new(track, reserved, hint)?;
-	import.initialize(init)?;
-	let length_size = crate::codec::h264::Avcc::parse(init)?.length_size;
-	Ok((length_size, import))
+    let mut import = match encryption {
+    Some(config) => crate::codec::h264::Import::new_with_encryption(
+    track,
+    reserved,
+    hint,
+    (*config).clone(),
+)?,
+    None => crate::codec::h264::Import::new(track, reserved, hint)?,
+};
+
+    import.initialize(init)?;
+    let length_size = crate::codec::h264::Avcc::parse(init)?.length_size;
+    Ok((length_size, import))
 }
 
 /// Build an H.265 split + import pair.
@@ -167,70 +179,102 @@ impl<E: CatalogExt> Track<E> {
 	/// the importer accepts it here, which is where the track's timescale is set. An audio format
 	/// publishes its rendition from the init bytes; a video format resolves in band, publishing up
 	/// front when the [`Init`] video hint carries enough (see [`VideoHint`]).
-	pub fn new(request: moq_net::track::Request, reserved: crate::catalog::Reserved<E>, init: Init) -> Result<Self> {
-		use hang::catalog::VideoCodec;
+	 pub fn new(
+        request: moq_net::track::Request,
+        reserved: crate::catalog::Reserved<E>,
+        init: Init,
+    ) -> Result<Self> {
+        Self::new_inner(request, reserved, init, None)
+    }
 
-		// Accept at the legacy microsecond timescale, matching the frame timestamps
-		// the container stamps. A codec-specific timescale (e.g. the opus sample
-		// rate) would be chosen here instead.
-		let track = request.accept(reserved.track_info());
-		let data = init.data.as_ref();
-		let kind = match init.format.as_str() {
-			"avc1" | "avcc" => {
-				let (length_size, import) = build_h264_avc1(track, reserved, data, video_hint(&init, None))?;
-				TrackKind::Avc1 { length_size, import }
-			}
-			"avc3" | "h264" => {
-				let (split, import) = build_h264_avc3(track, reserved, data, video_hint(&init, None))?;
-				TrackKind::Avc3 { split, import }
-			}
-			"hvc1" | "hvcc" => {
-				let (length_size, import) = build_h265_hvc1(track, reserved, data, video_hint(&init, None))?;
-				TrackKind::Hvc1 { length_size, import }
-			}
-			"hev1" => {
-				let (split, import) = build_h265(track, reserved, data, video_hint(&init, None))?;
-				TrackKind::Hev1 { split, import }
-			}
-			"av01" | "av1" | "av1c" | "av1C" => {
-				let (split, import) = build_av1(track, reserved, data, video_hint(&init, None))?;
-				TrackKind::Av01 { split, import }
-			}
-			"vp8" | "vp08" => {
-				let mut import =
-					crate::codec::vp8::Import::new(track, reserved, video_hint(&init, Some(VideoCodec::VP8)))?;
-				import.initialize(data)?;
-				TrackKind::Vp8(import)
-			}
-			"vp9" | "vp09" => {
-				let mut import = crate::codec::vp9::Import::new(track, reserved, video_hint(&init, None))?;
-				import.initialize(data)?;
-				TrackKind::Vp9(import)
-			}
-			// Audio can't resolve its config from frames, so it needs the init bytes up front (an
-			// OpusHead, AudioSpecificConfig, ...); `codec::config` errors when they're missing or bad.
-			"aac" => {
-				let config = crate::codec::aac::config(data)?;
-				TrackKind::Aac(crate::codec::aac::Import::new(track, reserved, config)?)
-			}
-			"opus" => {
-				let config = crate::codec::opus::config(data)?;
-				TrackKind::Opus(crate::codec::opus::Import::new(track, reserved, config)?)
-			}
-			"flac" => {
-				// `data` is a FLAC header: the `fLaC` marker plus the STREAMINFO block.
-				let config = crate::codec::flac::config(data)?;
-				TrackKind::Flac(crate::codec::flac::Import::new(track, reserved, config)?)
-			}
-			"mp3" => {
-				let config = crate::codec::mp3::config(data)?;
-				TrackKind::Mp3(crate::codec::mp3::Import::new(track, reserved, config)?)
-			}
-			_ => return Err(crate::Error::UnknownFormat(init.format)),
-		};
+   pub fn new_with_encryption(
+    request: moq_net::track::Request,
+    reserved: crate::catalog::Reserved<E>,
+    init: Init,
+    config: Arc<EncryptionConfig>,
+) -> Result<Self> {
+    Self::new_inner(request, reserved, init, Some(config))
+}
 
-		Ok(Self { kind })
-	}
+    fn new_inner(
+        request: moq_net::track::Request,
+        reserved: crate::catalog::Reserved<E>,
+        init: Init,
+        encryption: Option<Arc<EncryptionConfig>>,
+    ) -> Result<Self> {
+        use hang::catalog::VideoCodec;
+
+        if encryption.is_some() && !matches!(init.format.as_str(), "avc1" | "avcc") {
+            return Err(crate::Error::UnknownFormat(init.format));
+        }
+
+        let track = request.accept(reserved.track_info());
+        let data = init.data.as_ref();
+let kind = match init.format.as_str() {
+    "avc1" | "avcc" => {
+        let (length_size, import) = build_h264_avc1(
+            track,
+            reserved,
+            data,
+            video_hint(&init, None),
+            encryption,
+        )?;
+
+        TrackKind::Avc1 { length_size, import }
+    }
+
+            // Keep the existing arms below unchanged:
+            "avc3" | "h264" => {
+                let (split, import) =
+                    build_h264_avc3(track, reserved, data, video_hint(&init, None))?;
+                TrackKind::Avc3 { split, import }
+            }
+            "hvc1" | "hvcc" => {
+                let (length_size, import) =
+                    build_h265_hvc1(track, reserved, data, video_hint(&init, None))?;
+                TrackKind::Hvc1 { length_size, import }
+            }
+            "hev1" => {
+                let (split, import) = build_h265(track, reserved, data, video_hint(&init, None))?;
+                TrackKind::Hev1 { split, import }
+            }
+            "av01" | "av1" | "av1c" | "av1C" => {
+                let (split, import) = build_av1(track, reserved, data, video_hint(&init, None))?;
+                TrackKind::Av01 { split, import }
+            }
+            "vp8" | "vp08" => {
+                let mut import =
+                    crate::codec::vp8::Import::new(track, reserved, video_hint(&init, Some(VideoCodec::VP8)))?;
+                import.initialize(data)?;
+                TrackKind::Vp8(import)
+            }
+            "vp9" | "vp09" => {
+                let mut import =
+                    crate::codec::vp9::Import::new(track, reserved, video_hint(&init, None))?;
+                import.initialize(data)?;
+                TrackKind::Vp9(import)
+            }
+            "aac" => {
+                let config = crate::codec::aac::config(data)?;
+                TrackKind::Aac(crate::codec::aac::Import::new(track, reserved, config)?)
+            }
+            "opus" => {
+                let config = crate::codec::opus::config(data)?;
+                TrackKind::Opus(crate::codec::opus::Import::new(track, reserved, config)?)
+            }
+            "flac" => {
+                let config = crate::codec::flac::config(data)?;
+                TrackKind::Flac(crate::codec::flac::Import::new(track, reserved, config)?)
+            }
+            "mp3" => {
+                let config = crate::codec::mp3::config(data)?;
+                TrackKind::Mp3(crate::codec::mp3::Import::new(track, reserved, config)?)
+            }
+            _ => return Err(crate::Error::UnknownFormat(init.format)),
+        };
+
+        Ok(Self { kind })
+    }
 
 	/// Decode one whole frame.
 	pub fn decode<B: moq_net::IntoBytes>(&mut self, frame: B, pts: Option<moq_net::Timestamp>) -> Result<()> {

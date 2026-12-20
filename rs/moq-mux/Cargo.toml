@@ -16,6 +16,7 @@ categories = ["multimedia", "network-programming", "web-programming"]
 anyhow = "1"
 base64 = "0.23"
 bytes = "1"
+ed25519-dalek = "2.2.0"
 h264-parser = { version = "0.4.0" }
 hang = { workspace = true }
 kio = { workspace = true }
@@ -24,6 +25,7 @@ moq-json = { workspace = true }
 moq-loc = { workspace = true }
 moq-msf = { workspace = true }
 moq-net = { workspace = true }
+moq-secure = "0.1.8"
 mp4-atom = { version = "0.15", features = ["tokio", "bytes", "serde"] }
 mpeg2ts = "0.6.0"
 num_enum = "0.7"

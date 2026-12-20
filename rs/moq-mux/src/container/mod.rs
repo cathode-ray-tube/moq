@@ -32,6 +32,7 @@ pub use consumer::Consumer;
 pub use group::GroupConsumer;
 pub use producer::Producer;
 pub(crate) use source::ExportSource;
+pub use legacy::{EncryptionConfig, EncryptionKey};
 
 /// A decoded media frame: timestamp, payload bytes, keyframe flag.
 ///
