@@ -74,7 +74,7 @@ impl<E: CatalogExt> Import<E> {
 
         let container = match encryption {
             Some(config) => crate::catalog::hang::Container::LegacySecure(
-                crate::container::legacy::Wire::new(Some(config), 0),
+                crate::container::legacy::Wire::new(Some(config), 0)?,
             ),
             None => crate::catalog::hang::Container::Legacy,
         };
