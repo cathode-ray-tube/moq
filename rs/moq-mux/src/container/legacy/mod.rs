@@ -125,51 +125,63 @@ impl Wire {
 impl Container for Wire {
     type Error = crate::Error;
 
-    fn write(
-        &self,
-        group: &mut moq_net::group::Producer,
-        frames: &[Frame],
-    ) -> Result<(), Self::Error> {
-        for frame in frames {
-            let payload = if let Some(secure) = &self.secure {
-                // Reserve a unique counter value; never wrap and reuse it.
-                let ctr = secure
-                    .counter
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |ctr| {
-                        ctr.checked_add(1)
-                    })
-                    .map_err(|_| crate::Error::EncryptionCounterExhausted)?;
+   fn write(
+    &self,
+    group: &mut moq_net::group::Producer,
+    frames: &[Frame],
+) -> Result<(), Self::Error> {
+    for frame in frames {
+        let hang_frame = hang::container::Frame {
+            timestamp: frame.timestamp,
+            payload: frame.payload.clone(),
+        };
 
-                // Encrypt/sign only the media payload. The timestamp remains
-                // in the outer Hang frame.
-                encrypt_frame(
-                    &secure.key_store,
-                    &secure.signing_key,
-                    secure.key_id,
-                    ctr,
-                    secure.n_signed,
-                    secure.maybe_sign,
-                    secure.encryption_type,
-                    secure.pad_len,
-                    &frame.payload,
-                )
-                .map_err(|err| crate::Error::Secure(err.to_string()))?
-                .serialize()
-                .map_err(|err| crate::Error::Secure(err.to_string()))?
-                .into()
-            } else {
-                frame.payload.clone()
-            };
+        if let Some(secure) = &self.secure {
+            // Encode the complete legacy frame: timestamp VarInt + media payload.
+            let mut plaintext = bytes::BytesMut::new();
+            hang_frame.encode(&mut plaintext)?;
 
-            let hang_frame = hang::container::Frame {
+            // Reserve a unique counter value; never wrap and reuse it.
+            let ctr = secure
+                .counter
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |ctr| {
+                    ctr.checked_add(1)
+                })
+                .map_err(|_| crate::Error::EncryptionCounterExhausted)?;
+
+            let secure_payload: bytes::Bytes = encrypt_frame(
+                &secure.key_store,
+                &secure.signing_key,
+                secure.key_id,
+                ctr,
+                secure.n_signed,
+                secure.maybe_sign,
+                secure.encryption_type,
+                secure.pad_len,
+                &plaintext,
+            )
+            .map_err(|err| crate::Error::Secure(err.to_string()))?
+            .serialize()
+            .map_err(|err| crate::Error::Secure(err.to_string()))?
+            .into();
+
+            // Write directly so hang_frame.write_to doesn't prepend a plaintext
+            // timestamp VarInt in front of the secure-frame bytes.
+            let info = moq_net::frame::Info {
+                size: secure_payload.len() as u64,
                 timestamp: frame.timestamp,
-                payload,
             };
+            let mut moq_frame = group.create_frame(info)?;
+            moq_frame.write(secure_payload)?;
+            moq_frame.finish()?;
+        } else {
             hang_frame.write_to(group)?;
         }
-
-        Ok(())
     }
+
+    Ok(())
+}
+
 
     fn poll_read(
         &self,
